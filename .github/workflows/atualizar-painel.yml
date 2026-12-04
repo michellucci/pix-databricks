@@ -1,0 +1,68 @@
+name: Atualizar CSV e publicar painel
+
+on:
+  workflow_run:
+    workflows: ["Coletar Pix por município"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  atualizar:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout da main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Aguardar Gold e exportar CSV
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          DATABRICKS_WAREHOUSE_ID: ${{ vars.DATABRICKS_WAREHOUSE_ID }}
+          COLETA_INICIADA_EM: ${{ github.event.workflow_run.run_started_at }}
+        run: python scripts/exportar_gold.py
+
+      - name: Salvar CSV atualizado no repositório
+        run: |
+          if ! git diff --quiet -- docs/pix_estado_mes.csv; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add docs/pix_estado_mes.csv
+            git commit -m 'data: atualiza indicadores Pix da camada Gold'
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Configurar Pages
+        uses: actions/configure-pages@v5
+      - name: Preparar painel atualizado
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./docs
+      - name: Publicar Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
