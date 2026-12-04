@@ -2,7 +2,7 @@ name: Coletar Pix por município
 
 on:
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "0 1 * * *"
 
   workflow_dispatch:
     inputs:
@@ -43,20 +43,26 @@ jobs:
           from urllib.request import Request, urlopen
           from zoneinfo import ZoneInfo
 
-          def executar(requisicao):
-              for tentativa in range(3):
+          def executar(requisicao, etapa):
+              tentativas = 4
+              for tentativa in range(tentativas):
+                  print(f"{etapa}: tentativa {tentativa + 1}/{tentativas}", flush=True)
                   try:
                       with urlopen(requisicao, timeout=120) as resposta:
                           return resposta.read()
                   except HTTPError as erro:
                       if erro.code not in (429, 500, 502, 503, 504):
                           raise
-                      if tentativa == 2:
-                          raise
-                  except (URLError, TimeoutError):
-                      if tentativa == 2:
-                          raise
-                  time.sleep(10 * (tentativa + 1))
+                      motivo = f"HTTP {erro.code}"
+                  except (URLError, TimeoutError, ConnectionError) as erro:
+                      motivo = type(erro.reason).__name__ if isinstance(erro, URLError) else type(erro).__name__
+                  if tentativa == tentativas - 1:
+                      raise RuntimeError(
+                          f"{etapa}: falha após {tentativas} tentativas ({motivo})."
+                      )
+                  espera = 15 * (2 ** tentativa)
+                  print(f"{etapa}: falha ({motivo}); nova tentativa em {espera}s.", flush=True)
+                  time.sleep(espera)
 
           competencia = os.environ.get("COMPETENCIA", "").strip()
           if competencia:
@@ -84,7 +90,7 @@ jobs:
               filtro = quote(f"AnoMes eq {mes}", safe="")
               url = f"{endpoint}?@DataBase=%27{mes}%27&$format=json&$filter={filtro}"
 
-              conteudo = executar(url)
+              conteudo = executar(url, f"BCB {mes}: coleta")
               dados = json.loads(conteudo)
               registros = dados.get("value")
 
@@ -111,11 +117,12 @@ jobs:
                       "Content-Type": "application/octet-stream",
                   },
               )
-              executar(requisicao)
+              executar(requisicao, f"Databricks {mes}: envio de {len(conteudo)} bytes")
               print(f"{mes}: {len(registros)} registros enviados para {destino}")
           PY
 
       - name: Salvar cópia como artefato
+        if: ${{ always() && hashFiles('saida/*.json') != '' }}
         uses: actions/upload-artifact@v6
         with:
           name: pix-${{ github.run_id }}-${{ github.run_attempt }}
